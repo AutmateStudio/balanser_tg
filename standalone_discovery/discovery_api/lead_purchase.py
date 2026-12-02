@@ -93,6 +93,9 @@ def render(run_id, card, confirm=False):
         price = card["price"]
         text += "\n\nСтоимость: " + credits(price)
         if confirm:
+            project = card.get("projectName") or f"№{card['projectId']}"
+            text += f"\nПроект {project} · Лид №{run_id}"
+            text += "\nЗа покупку: +10 баллов"
             text += "\nОбщий кошелёк: " + credits(card["balance"])
             if card.get("problem"):
                 text += "\n" + card["problem"]

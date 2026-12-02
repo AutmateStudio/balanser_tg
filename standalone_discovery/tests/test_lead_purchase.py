@@ -70,6 +70,8 @@ class PurchaseCardTests(TestCase):
         self.assertIn(
             "Купить за 10 кредитов", str(bot.edit_message_text.call_args)
         )
+        self.assertIn("Лид №42", str(bot.edit_message_text.call_args))
+        self.assertIn("+10 баллов", str(bot.edit_message_text.call_args))
         self.assertNotIn("Написать", str(bot.edit_message_text.call_args))
         load.return_value = dict(
             self.preview,
