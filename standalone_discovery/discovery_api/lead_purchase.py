@@ -11,6 +11,10 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 
+class InaccessibleLead(ValueError):
+    pass
+
+
 def site():
     return os.getenv("LIDOGEN_SITE_URL", "https://leadochka.f5tech.ru").rstrip("/")
 
@@ -50,6 +54,8 @@ def load(recipient, run_id, action="preview", price=None):
             reason = json.load(exc).get("error")
         except (ValueError, AttributeError):
             reason = None
+        if exc.code in (403,404):
+            raise InaccessibleLead(reason or "Лид недоступен") from exc
         raise ValueError(reason or "Откройте карточку в кабинете") from exc
 
 
@@ -57,19 +63,42 @@ def card_url(run_id):
     return site() + "/leads?leadId=" + str(run_id)
 
 
+def credits(amount):
+    last = abs(amount) % 10
+    if 11 <= abs(amount) % 100 <= 14:
+        word = "кредитов"
+    elif last == 1:
+        word = "кредит"
+    elif last in (2, 3, 4):
+        word = "кредита"
+    else:
+        word = "кредитов"
+    return f"{amount} {word}"
+
+
 def render(run_id, card, confirm=False):
     text = card["text"]
     buttons = []
     if card["purchased"]:
         text += "\n\nКуплен · " + (card.get("channel") or "")
+        if card.get("charged"):
+            text += "\nСписано " + credits(card["charged"]) + " · +10 баллов"
+        source = card.get("sourceUrl")
+        if source and urlsplit(source).scheme == "https":
+            buttons.append([{"text": "Исходное сообщение", "url": source}])
         url = card.get("authorUrl")
         if url and urlsplit(url).scheme == "https":
             buttons.append([{"text": "Написать автору", "url": url}])
     elif card["available"] and card.get("canSpend") is True:
         price = card["price"]
-        text += f"\n\nСтоимость: {price} кредитов"
+        text += "\n\nСтоимость: " + credits(price)
         if confirm:
-            text += f"\nБаланс: {card['balance']} кредитов"
+            project = card.get("projectName") or f"№{card['projectId']}"
+            text += f"\nПроект {project} · Лид №{run_id}"
+            text += "\nЗа покупку: +10 баллов"
+            text += "\nОбщий кошелёк: " + credits(card["balance"])
+            if card.get("problem"):
+                text += "\n" + card["problem"]
             if card["balance"] < price and card.get("canTopUp") is True:
                 buttons.append(
                     [
@@ -81,11 +110,11 @@ def render(run_id, card, confirm=False):
                         }
                     ]
                 )
-            elif card["balance"] >= price:
+            elif card["balance"] >= price and not card.get("problem"):
                 buttons.append(
                     [
                         {
-                            "text": f"Подтвердить за {price} кредитов",
+                            "text": "Купить за " + credits(price),
                             "callback_data": f"lead:buy:{run_id}:{price}",
                         }
                     ]
@@ -95,7 +124,9 @@ def render(run_id, card, confirm=False):
             buttons.append(
                 [{"text": "Купить лид", "callback_data": f"lead:quote:{run_id}"}]
             )
-    buttons.append([{"text": "Открыть карточку на сайте", "url": card_url(run_id)}])
+    elif card.get("available") and not card.get("canSpend"):
+        text += "\nВладелец не разрешил покупать лиды в этом проекте."
+    buttons.append([{"text": "Открыть карточку на сайте", "url": site()+card["share"] if card.get("share") else card_url(run_id)}])
     return {
         "text": escape(text),
         "layout": "inline",
@@ -122,6 +153,8 @@ def protect_notification(recipient, message):
         return fallback
     try:
         return render(run_id, load(recipient, run_id))
+    except InaccessibleLead:
+        return None
     except (ValueError, OSError, KeyError):
         return fallback
 

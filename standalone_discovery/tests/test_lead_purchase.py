@@ -68,8 +68,10 @@ class PurchaseCardTests(TestCase):
         query.data = "lead:quote:42"
         handlers[0](query)
         self.assertIn(
-            "Подтвердить за 10 кредитов", str(bot.edit_message_text.call_args)
+            "Купить за 10 кредитов", str(bot.edit_message_text.call_args)
         )
+        self.assertIn("Лид №42", str(bot.edit_message_text.call_args))
+        self.assertIn("+10 баллов", str(bot.edit_message_text.call_args))
         self.assertNotIn("Написать", str(bot.edit_message_text.call_args))
         load.return_value = dict(
             self.preview,
@@ -103,3 +105,17 @@ class PurchaseCardTests(TestCase):
         buttons = render(42, dict(self.preview, balance=0, canTopUp=False), True)["buttons"]
         self.assertNotIn("Пополнить баланс", str(buttons))
         self.assertNotIn("lead:buy:", str(buttons))
+
+class AccountWalletTests(TestCase):
+    def test_project_limit_blocks_confirmation_even_with_money(self):
+        card = render(42, dict(text="Лид", purchased=False, available=True, canSpend=True,
+            price=24, balance=640, projectId=3, problem="Не хватает лимита проекта"), True)
+        self.assertNotIn("lead:buy:", str(card["buttons"]))
+        self.assertIn("Не хватает лимита проекта", card["text"])
+
+    @patch("discovery_api.lead_purchase.load")
+    def test_inaccessible_delivery_is_not_sent(self, load):
+        from discovery_api.lead_purchase import InaccessibleLead
+        load.side_effect = InaccessibleLead("Лид недоступен")
+        event = {"buttons": [[{"url":"https://example.invalid/leads?leadId=42"}]]}
+        self.assertIsNone(protect_notification(17, event))

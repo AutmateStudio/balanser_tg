@@ -98,6 +98,8 @@ def send_bot_message(chat_id: int, message: dict[str, Any]) -> Any:
     target_chat_id = chat_id or message.get("chat_id")
     if target_chat_id:
         message = protect_notification(target_chat_id, message)
+        if message is None:
+            return None
     text = message.get("text") or ""
     image_url = message.get("image_url")
     layout = message.get("layout")
