@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from discovery_api.lead_purchase import (
+    ChangedOffer,
     protect_notification,
     register_purchase_callbacks,
     render,
@@ -30,6 +31,7 @@ class PurchaseCardTests(TestCase):
             price=10,
             balance=100,
             projectId=1,
+            quote_id="11111111-1111-4111-8111-111111111111",
             canSpend=True,
             canTopUp=True,
         )
@@ -79,14 +81,34 @@ class PurchaseCardTests(TestCase):
             authorUrl="https://t.me/author",
             channel="Источник",
         )
-        query.data = "lead:buy:42:10"
+        query.data = "lead:buy:42:11111111111141118111111111111111"
         handlers[0](query)
-        load.assert_called_with(17, 42, "buy", 10)
+        load.assert_called_with(17, 42, "buy", self.preview["quote_id"])
         self.assertIn("Написать автору", str(bot.edit_message_text.call_args))
         query.from_user.id = 31
         load.reset_mock()
         handlers[0](query)
         load.assert_not_called()
+
+    @patch("discovery_api.lead_purchase.load")
+    def test_stale_button_shows_fresh_price_before_retry(self, load):
+        bot = Mock()
+        handlers = []
+        bot.callback_query_handler.return_value = lambda fn: handlers.append(fn)
+        register_purchase_callbacks(bot, lambda rows: rows)
+        query = SimpleNamespace(id="again", from_user=SimpleNamespace(id=17),
+            message=SimpleNamespace(chat=SimpleNamespace(type="private", id=17), message_id=5),
+            data="lead:buy:42:22222222222242228222222222222222")
+        load.side_effect = [ChangedOffer("Цена изменилась"), self.preview]
+        handlers[0](query)
+        self.assertEqual(load.call_count, 2)
+        load.assert_called_with(17, 42)
+        self.assertIn("lead:buy:42:11111111111141118111111111111111", str(bot.edit_message_text.call_args))
+
+    def test_zero_cost_receipt_shows_points_only_for_purchase(self):
+        bought = dict(self.preview, purchased=True, charged=0)
+        self.assertIn("0 кредитов · +10 баллов", render(42, bought, receipt=True)["text"])
+        self.assertNotIn("+10 баллов", render(42, bought)["text"])
 
     def test_insufficient_funds_show_wallet_without_confirmation(self):
         card = render(

@@ -6,9 +6,14 @@ from html import escape
 import json
 import os
 import re
+from uuid import UUID
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
+
+
+class ChangedOffer(ValueError):
+    pass
 
 
 class InaccessibleLead(ValueError):
@@ -33,18 +38,18 @@ def lead_id(message):
     return None
 
 
-def load(recipient, run_id, action="preview", price=None):
+def load(recipient, run_id, action="preview", quote_id=None):
     secret = os.getenv("CLIENT_WEBHOOK_SECRET")
     if not secret:
         raise ValueError("Откройте карточку в кабинете")
     data = json.dumps(
-        dict(recipient=str(recipient), runId=run_id, action=action, price=price)
+        dict(recipient=str(recipient), runId=run_id, action=action, quote_id=quote_id)
     ).encode()
     signature = hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
     req = Request(
         site() + "/api/internal/telegram/lead-purchase",
         data=data,
-        headers={"Content-Type": "application/json", "X-Telegram-Signature": signature},
+        headers={"Content-Type": "application/json", "X-Telegram-Signature": signature, **({"Idempotency-Key": quote_id} if quote_id else {})},
     )
     try:
         with urlopen(req, timeout=8) as response:
@@ -54,6 +59,8 @@ def load(recipient, run_id, action="preview", price=None):
             reason = json.load(exc).get("error")
         except (ValueError, AttributeError):
             reason = None
+        if exc.code == 409 and action == "buy":
+            raise ChangedOffer(reason) from exc
         if exc.code in (403,404):
             raise InaccessibleLead(reason or "Лид недоступен") from exc
         raise ValueError(reason or "Откройте карточку в кабинете") from exc
@@ -76,12 +83,12 @@ def credits(amount):
     return f"{amount} {word}"
 
 
-def render(run_id, card, confirm=False):
+def render(run_id, card, confirm=False, receipt=False):
     text = card["text"]
     buttons = []
     if card["purchased"]:
         text += "\n\nКуплен · " + (card.get("channel") or "")
-        if card.get("charged"):
+        if receipt and "charged" in card:
             text += "\nСписано " + credits(card["charged"]) + " · +10 баллов"
         source = card.get("sourceUrl")
         if source and urlsplit(source).scheme == "https":
@@ -110,12 +117,12 @@ def render(run_id, card, confirm=False):
                         }
                     ]
                 )
-            elif card["balance"] >= price and not card.get("problem"):
+            elif card["balance"] >= price and not card.get("problem") and card.get("quote_id"):
                 buttons.append(
                     [
                         {
                             "text": "Купить за " + credits(price),
-                            "callback_data": f"lead:buy:{run_id}:{price}",
+                            "callback_data": f"lead:buy:{run_id}:{UUID(card['quote_id']).hex}",
                         }
                     ]
                 )
@@ -165,7 +172,7 @@ def register_purchase_callbacks(bot, markup):
     )
     def purchase(q):
         match = re.fullmatch(
-            r"lead:(view|quote|buy):([1-9][0-9]{0,14})(?::([1-9][0-9]{0,8}))?", q.data
+            r"lead:(view|quote|buy):([1-9][0-9]{0,14})(?::([0-9a-f]{32}|[0-9]{1,9}))?", q.data
         )
         if (
             not match
@@ -175,16 +182,22 @@ def register_purchase_callbacks(bot, markup):
         ):
             bot.answer_callback_query(q.id, "Откройте личный чат с ботом")
             return
-        action, raw_id, price = match.groups()
+        action, raw_id, token = match.groups()
         try:
             run_id = int(raw_id)
-            data = load(
-                q.from_user.id,
-                run_id,
-                "buy" if action == "buy" else "preview",
-                int(price) if price else None,
-            )
-            card = render(run_id, data, confirm=action == "quote")
+            # Старые кнопки с числовой ценой сначала показывают новое предложение.
+            quote_id = str(UUID(hex=token)) if token and len(token) == 32 else None
+            confirm = action in ("quote", "buy")
+            receipt = False
+            if action == "buy" and quote_id:
+                try:
+                    data = load(q.from_user.id, run_id, "buy", quote_id)
+                    receipt = True
+                except ChangedOffer:
+                    data = load(q.from_user.id, run_id)
+            else:
+                data = load(q.from_user.id, run_id)
+            card = render(run_id, data, confirm=confirm, receipt=receipt)
             bot.edit_message_text(
                 card["text"],
                 q.message.chat.id,
