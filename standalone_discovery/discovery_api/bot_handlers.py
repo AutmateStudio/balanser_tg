@@ -60,7 +60,8 @@ def _internal_secret() -> str:
 
 
 def _is_login_payload(payload: str) -> bool:
-    return payload.startswith("l") and len(payload) > 1
+    # Токен входа: префикс l и 32 символа base64url. Токен привязки тоже 32 символа и может начинаться с l.
+    return len(payload) == 33 and payload.startswith("l")
 
 
 async def _post_start_webhook(message: telebot.types.Message) -> None:
@@ -78,41 +79,45 @@ async def _post_start_webhook(message: telebot.types.Message) -> None:
 
 
 async def _post_site_dialog(bot: telebot.TeleBot, payload: dict[str, Any], chat_id: int, callback_id: str | None = None) -> None:
-    timeout = aiohttp.ClientTimeout(total=120)
-    headers = {"X-Internal-Secret": _internal_secret(), "Content-Type": "application/json"}
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(_site_dialog_url(), json=payload, headers=headers) as response:
-            data = await response.json(content_type=None)
-            if response.status >= 400 or not isinstance(data, dict) or not data.get("ok"):
-                bot.send_message(chat_id, "Не удалось обработать запрос. Попробуйте ещё раз.")
-                return
-    if callback_id:
-        try:
-            bot.answer_callback_query(callback_id)
-        except Exception:
-            log.exception("Не удалось ответить на callback")
-    for item in data.get("messages") or []:
-        text = item.get("text") if isinstance(item, dict) else None
-        if not text:
-            continue
-        markup = None
-        buttons = item.get("buttons") if isinstance(item, dict) else None
-        if buttons:
-            keyboard = []
-            for row in buttons:
-                keyboard_row = []
-                for button in row:
-                    if button.get("url"):
-                        keyboard_row.append(telebot.types.InlineKeyboardButton(text=button["text"], url=button["url"]))
-                    elif button.get("callback_data"):
-                        keyboard_row.append(
-                            telebot.types.InlineKeyboardButton(text=button["text"], callback_data=button["callback_data"])
-                        )
-                if keyboard_row:
-                    keyboard.append(keyboard_row)
-            if keyboard:
-                markup = telebot.types.InlineKeyboardMarkup(keyboard)
-        bot.send_message(chat_id, text, reply_markup=markup)
+    try:
+        timeout = aiohttp.ClientTimeout(total=120)
+        headers = {"X-Internal-Secret": _internal_secret(), "Content-Type": "application/json"}
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(_site_dialog_url(), json=payload, headers=headers) as response:
+                data = await response.json(content_type=None)
+                if response.status >= 400 or not isinstance(data, dict) or not data.get("ok"):
+                    bot.send_message(chat_id, "Не удалось обработать запрос. Попробуйте ещё раз.")
+                    return
+        if callback_id:
+            try:
+                bot.answer_callback_query(callback_id)
+            except Exception:
+                log.exception("Не удалось ответить на callback")
+        for item in data.get("messages") or []:
+            text = item.get("text") if isinstance(item, dict) else None
+            if not text:
+                continue
+            markup = None
+            buttons = item.get("buttons") if isinstance(item, dict) else None
+            if buttons:
+                keyboard = []
+                for row in buttons:
+                    keyboard_row = []
+                    for button in row:
+                        if button.get("url"):
+                            keyboard_row.append(telebot.types.InlineKeyboardButton(text=button["text"], url=button["url"]))
+                        elif button.get("callback_data"):
+                            keyboard_row.append(
+                                telebot.types.InlineKeyboardButton(text=button["text"], callback_data=button["callback_data"])
+                            )
+                    if keyboard_row:
+                        keyboard.append(keyboard_row)
+                if keyboard:
+                    markup = telebot.types.InlineKeyboardMarkup(keyboard)
+            bot.send_message(chat_id, text, reply_markup=markup)
+    except Exception:
+        log.exception("Ошибка диалога с сайтом")
+        bot.send_message(chat_id, "Не удалось обработать запрос. Попробуйте ещё раз.")
 
 
 def _user_payload(user: telebot.types.User | None, chat_id: int, **extra: Any) -> dict[str, Any]:
@@ -162,6 +167,10 @@ def register_bot_handlers(bot: telebot.TeleBot) -> None:
             _run_async(_post_start_webhook(message))
         except Exception:
             log.exception("Ошибка обработки /start")
+            try:
+                bot.send_message(message.chat.id, "Не удалось обработать запрос. Попробуйте ещё раз.")
+            except Exception:
+                log.exception("Не удалось ответить на /start")
 
     @bot.callback_query_handler(func=lambda call: bool(call.data and str(call.data).startswith("tg:")))
     def handle_callback(call: telebot.types.CallbackQuery) -> None:
